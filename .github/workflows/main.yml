@@ -1,0 +1,113 @@
+name: Build StevesEmulator Windows EXE + DLLs
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-win64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: ${{ hashFiles('CMakeLists.txt') == '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install generator dependencies
+        if: ${{ hashFiles('CMakeLists.txt') == '' }}
+        run: npm install --no-audit --no-fund
+
+      - name: Prepare Qt6 C++20 source tree
+        shell: bash
+        run: |
+          mkdir -p qt6-src
+          if [ -f "CMakeLists.txt" ]; then
+            cp -r CMakeLists.txt src resources qt6-src/
+            [ -d "profiles" ] && cp -r profiles qt6-src/ || true
+            [ -d "skins" ] && cp -r skins qt6-src/ || true
+          else
+            npx tsx -e '
+              import fs from "node:fs";
+              import path from "node:path";
+              import { DEFAULT_VM_PROFILES, buildWindowsBatScript } from "./src/data/presets.ts";
+              import { BUILTIN_AVD_SKINS } from "./src/data/avdSkins.ts";
+              import { generateQt6WindowsSources } from "./src/data/qtSourceGenerator.ts";
+
+              const outDir = path.resolve("qt6-src");
+              const vm = DEFAULT_VM_PROFILES[0];
+              const skin = BUILTIN_AVD_SKINS.find((s) => s.id === vm.avdSkinId) ?? BUILTIN_AVD_SKINS[0];
+              const files = generateQt6WindowsSources(vm, skin);
+
+              for (const f of files) {
+                if (f.path.startsWith(".github/")) continue;
+                let content = f.content;
+                if (f.path === "src/MainWindow.cpp" && !content.includes("<windows.h>")) {
+                  content = content.replace("#include <dwmapi.h>", "#include <windows.h>\n#include <dwmapi.h>");
+                }
+                if (f.path === "src/QemuProcessController.cpp" && !content.includes("<QProcessEnvironment>")) {
+                  content = content.replace("#include <QDir>", "#include <QDir>\n#include <QProcessEnvironment>");
+                }
+                const dest = path.join(outDir, f.path);
+                fs.mkdirSync(path.dirname(dest), { recursive: true });
+                fs.writeFileSync(dest, content, "utf8");
+              }
+
+              fs.mkdirSync(path.join(outDir, "resources"), { recursive: true });
+              fs.writeFileSync(
+                path.join(outDir, "resources", "resources.qrc"),
+                "<RCC>\n  <qresource prefix=\"/styles\">\n    <file alias=\"steves_emulator.qss\">steves_emulator.qss</file>\n  </qresource>\n</RCC>\n",
+                "utf8"
+              );
+
+              fs.mkdirSync(path.join(outDir, "profiles"), { recursive: true });
+              for (const profile of DEFAULT_VM_PROFILES) {
+                const pSkin = BUILTIN_AVD_SKINS.find((s) => s.id === profile.avdSkinId) ?? skin;
+                fs.writeFileSync(
+                  path.join(outDir, "profiles", `${profile.id}_launch.bat`),
+                  buildWindowsBatScript(profile, pSkin),
+                  "utf8"
+                );
+              }
+              console.log(`Prepared ${files.length} Qt6 files in ${outDir}`);
+            '
+          fi
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 6.8.1 (MSVC 2022 64-bit)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.1'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+
+      - name: Configure & Build StevesEmulator.exe
+        shell: cmd
+        run: |
+          cmake -S qt6-src -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release --parallel
+
+      - name: Bundle Qt6 & Runtime DLLs
+        shell: cmd
+        run: |
+          if not exist dist mkdir dist
+          copy build\Release\StevesEmulator.exe dist\
+          windeployqt --release --compiler-runtime --no-translations dist\StevesEmulator.exe
+          if exist qt6-src\profiles xcopy /E /I /Y qt6-src\profiles dist\profiles\
+          if exist qt6-src\skins xcopy /E /I /Y qt6-src\skins dist\skins\
+
+      - name: Upload StevesEmulator EXE + DLL Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StevesEmulator-Win64-Exe-Dll
+          path: dist/
+          
