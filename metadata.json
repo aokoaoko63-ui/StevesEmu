@@ -1,0 +1,6 @@
+{
+  "name": "Steve's Emulator",
+  "description": "Windows x86_64 QEMU Emulator and modern Qt6 Studio based on AEmulator-Plus.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
